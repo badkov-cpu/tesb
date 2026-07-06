@@ -1,0 +1,427 @@
+-- funny menu V2.1 Perfect (Fly, Noclip, Tornado, Blaster, John Doe, Resize, Speed/Jump, Gravity, Teleport, Fling Aura, Spin, Reset)
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+
+-- Состояния функций
+local flyEnabled = false
+local flySpeed = 70
+local noclipEnabled = false
+local tornadoEnabled = false
+local blasterEnabled = false
+local johnDoeEnabled = false
+local flingEnabled = false
+local spinEnabled = false
+
+-- Переменные ползунков
+local charScale = 1.0
+local customSpeedMult = 1.0
+local customJumpMult = 1.0
+local customGravity = Workspace.Gravity
+
+-- Внутренние переменные
+local flyBodyVelocity, flyBodyGyro, flyConnection
+local noFallConnection, noclipConnection, tornadoConnection, blasterInputConnection, flingConnection, spinConnection
+local tornadoRadius = 100 
+local MAX_TORNADO_OBJECTS = 100
+local currentBlasterModel = nil
+local savedShoulderC0 = nil
+local originalSkinData = {}
+local defaultSpeed = 16
+local defaultJump = 50
+
+-- Ссылка на элементы интерфейса для сброса
+local toggleButtons = {}
+local sliderResetCallbacks = {}
+
+-- Изменение РАЗМЕРА персонажа (Фикс универсальности)
+local function updateCharacterScale()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+    
+    -- Пробуем официальный R15 метод
+    local hs = humanoid:FindFirstChild("HeadScale")
+    local bds = humanoid:FindFirstChild("BodyDepthScale")
+    local bhs = humanoid:FindFirstChild("BodyHeightScale")
+    local bws = humanoid:FindFirstChild("BodyWidthScale")
+    
+    if hs and bds and bhs and bws then
+        hs.Value = charScale
+        bds.Value = charScale
+        bhs.Value = charScale
+        bws.Value = charScale
+    else
+        -- Хардкорный R6/R15 ручной пересчет размеров партов
+        for _, part in pairs(char:GetChildren()) do
+            if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+                if not part:FindFirstChild("OriginalSize") then
+                    local originalSize = Instance.new("Vector3Value", part)
+                    originalSize.Name = "OriginalSize"
+                    originalSize.Value = part.Size
+                end
+                part.Size = part.OriginalSize.Value * charScale
+                
+                -- Корректируем смещение суставов (моторов), чтобы персонаж не ломался
+                for _, motor in pairs(part:GetChildren()) do
+                    if motor:IsA("Motor6D") or motor:IsA("Weld") then
+                        if not motor:FindFirstChild("OriginalC0") then
+                            local c0Val = Instance.new("CFrameValue", motor)
+                            c0Val.Name = "OriginalC0"
+                            c0Val.Value = motor.C0
+                        end
+                        motor.C0 = motor.OriginalC0.Value * CFrame.new((motor.C0.Position * charScale) - motor.C0.Position)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Хук на скорость и прыжок
+RunService.RenderStepped:Connect(function()
+    local char = LocalPlayer.Character
+    if char then
+        local humanoid = char:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            humanoid.WalkSpeed = defaultSpeed * customSpeedMult
+            if humanoid.UseJumpPower then
+                humanoid.JumpPower = defaultJump * customJumpMult
+            else
+                humanoid.JumpHeight = 7.2 * customJumpMult
+            end
+        end
+    end
+end)
+
+-- ИСПРАВЛЕННАЯ ФЛИНГ АУРА (Ты стоишь ровно, вращается только невидимый хитбокс)
+local function toggleFling(active)
+    if active then
+        flingConnection = RunService.Heartbeat:Connect(function()
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if not hrp then return end
+            
+            -- Очищаем старую скорость персонажа, чтобы его не уносило
+            hrp.Velocity = Vector3.new(0, 0, 0)
+            hrp.RotVelocity = Vector3.new(0, 0, 0)
+            
+            -- Создаем скрытый силовой толчок, действующий только на чужую физику
+            local bg = hrp:FindFirstChild("FlingGyro") or Instance.new("BodyGyro", hrp)
+            bg.Name = "FlingGyro"
+            bg.maxTorque = Vector3.new(9e9, 9e9, 9e9)
+            bg.P = 9e9
+            bg.cframe = hrp.CFrame -- Удерживает твою позицию ровной
+            
+            local bv = hrp:FindFirstChild("FlingVelocity") or Instance.new("BodyAngularVelocity", hrp)
+            bv.Name = "FlingVelocity"
+            bv.maxTorque = Vector3.new(9e9, 9e9, 9e9)
+            -- Бешеная скорость вращения хитбокса по оси Y (отправляет в космос)
+            bv.angularvelocity = Vector3.new(0, 99999, 0) 
+        end)
+    else
+        if flingConnection then flingConnection:Disconnect() end
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            if hrp:FindFirstChild("FlingGyro") then hrp.FlingGyro:Destroy() end
+            if hrp:FindFirstChild("FlingVelocity") then hrp.FlingVelocity:Destroy() end
+        end
+    end
+end
+
+-- ЛОГИКА SPIN 🌀 (Как в MM2)
+local function toggleSpin(active)
+    if active then
+        spinConnection = RunService.Heartbeat:Connect(function()
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hrp and not flyEnabled then
+                hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math.rad(30), 0)
+            end
+        end)
+    else
+        if spinConnection then spinConnection:Disconnect() end
+    end
+end
+
+-- ВОЗВРАЩАЕМ ПЛАВНЫЙ ВЗЛЕТ ДЛЯ FLY
+local function enableNoFall(char, active)
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+    if active then
+        noFallConnection = humanoid.StateChanged:Connect(function(_, newState)
+            if newState == Enum.HumanoidStateType.FallingDown or newState == Enum.HumanoidStateType.Landed or newState == Enum.HumanoidStateType.Freefall then
+                humanoid:ChangeState(Enum.HumanoidStateType.Running)
+            end
+        end)
+    elseif noFallConnection then noFallConnection:Disconnect() end
+end
+
+local function startCleanFly()
+    local char = LocalPlayer.Character; if not char or not char:FindFirstChild("HumanoidRootPart") then return end
+    local hrp = char.HumanoidRootPart; local humanoid = char:FindFirstChildOfClass("Humanoid"); local camera = Workspace.CurrentCamera
+    if flyBodyGyro then flyBodyGyro:Destroy() end; if flyBodyVelocity then flyBodyVelocity:Destroy() end
+    enableNoFall(char, true)
+    
+    -- Плавная инициализация сил
+    flyBodyGyro = Instance.new("BodyGyro", hrp); flyBodyGyro.P = 0; flyBodyGyro.maxTorque = Vector3.new(9e5, 9e5, 9e5); flyBodyGyro.cframe = hrp.CFrame
+    flyBodyVelocity = Instance.new("BodyVelocity", hrp); flyBodyVelocity.maxForce = Vector3.new(9e5, 9e5, 9e5); flyBodyVelocity.velocity = Vector3.new(0, 0.5, 0)
+    humanoid.PlatformStand = true
+    
+    -- Плавный разгон жесткости гироскопа (анимация взлета)
+    TweenService:Create(flyBodyGyro, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {P = 9e4}):Play()
+    
+    flyConnection = RunService.RenderStepped:Connect(function()
+        if not flyEnabled or not char or not hrp then if flyConnection then flyConnection:Disconnect() end return end
+        local moveDir = humanoid.MoveDirection
+        if moveDir.Magnitude > 0 then
+            local localMove = camera.CFrame:VectorToObjectSpace(moveDir)
+            local targetVel = ((camera.CFrame.LookVector * -localMove.Z) + (camera.CFrame.RightVector * localMove.X)).Unit * flySpeed
+            -- Плавная интерполяция текущей скорости к целевой
+            flyBodyVelocity.velocity = flyBodyVelocity.velocity:Lerp(targetVel, 0.2)
+        else 
+            flyBodyVelocity.velocity = flyBodyVelocity.velocity:Lerp(Vector3.new(0, 0, 0), 0.15) 
+        end
+        flyBodyGyro.cframe = camera.CFrame
+    end)
+end
+
+local function stopCleanFly()
+    if flyConnection then flyConnection:Disconnect() end; if flyBodyGyro then flyBodyGyro:Destroy() end; if flyBodyVelocity then flyBodyVelocity:Destroy() end
+    local char = LocalPlayer.Character
+    if char then enableNoFall(char, false); local humanoid = char:FindFirstChildOfClass("Humanoid"); if humanoid then humanoid.PlatformStand = false; humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end end
+end
+
+-- [Остальная логика: Noclip, Tornado, Blaster, JohnDoe без изменений]
+local function toggleNoclip(active)
+    if active then noclipConnection = RunService.Stepped:Connect(function() if LocalPlayer.Character and noclipEnabled then for _, part in pairs(LocalPlayer.Character:GetDescendants()) do if part:IsA("BasePart") then part.CanCollide = false end end end end)
+    elseif noclipConnection then noclipConnection:Disconnect() end
+end
+local function toggleTornado(active)
+    if active then local angle = 0; tornadoConnection = RunService.Heartbeat:Connect(function(dt) local char = LocalPlayer.Character; if not char or not char:FindFirstChild("HumanoidRootPart") then return end; angle = angle + (3 * dt); local count = 0; for _, obj in pairs(Workspace:GetDescendants()) do if count >= MAX_TORNADO_OBJECTS then break end; if obj:IsA("BasePart") and not obj:IsDescendantOf(char) and not obj.Anchored and not obj:GetRootPart().Anchored then count = count + 1; local targetPos = char.HumanoidRootPart.Position + Vector3.new(math.cos(angle+count*0.3)*tornadoRadius, math.sin(count)*2, math.sin(angle+count*0.3)*tornadoRadius); obj.CFrame = CFrame.new(targetPos); obj.Velocity = Vector3.new(0,0,0) end end end)
+    elseif tornadoConnection then tornadoConnection:Disconnect() end
+end
+local function createBlasterWeapon()
+    local char = LocalPlayer.Character; local rightHand = char and (char:FindFirstChild("RightHand") or char:FindFirstChild("Right Arm"))
+    if not rightHand then return end; if currentBlasterModel then currentBlasterModel:Destroy() end
+    local weapon = Instance.new("Part", char); weapon.Name = "VisualBlaster"; weapon.Size = Vector3.new(0.4, 0.5, 1.8); weapon.Color = Color3.fromRGB(20, 35, 20); weapon.CanCollide = false; weapon.Massless = true
+    local grip = Instance.new("Part", weapon); grip.Size = Vector3.new(0.35, 0.7, 0.35); grip.Color = Color3.fromRGB(40, 40, 40); grip.CanCollide = false; grip.Massless = true
+    local gWeld = Instance.new("WeldConstraint", weapon); gWeld.Part0 = weapon; gWeld.Part1 = grip; grip.CFrame = weapon.CFrame * CFrame.new(0, -0.5, 0.4)
+    local barrel = Instance.new("Part", weapon); barrel.Size = Vector3.new(0.25, 0.25, 0.8); barrel.Color = Color3.fromRGB(70, 255, 70); barrel.Material = Enum.Material.Neon; barrel.CanCollide = false
+    local bWeld = Instance.new("WeldConstraint", weapon); bWeld.Part0 = weapon; bWeld.Part1 = barrel; barrel.CFrame = weapon.CFrame * CFrame.new(0, 0.05, -0.9)
+    local weld = Instance.new("Motor6D", rightHand); weld.Name = "BlasterWeld"; weld.Part0 = rightHand; weld.Part1 = grip; weld.C0 = CFrame.new(0, -0.4, 0); currentBlasterModel = weapon
+    local torso = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+    if torso then local shoulder = torso:FindFirstChild("RightShoulder") or char:FindFirstChild("Right Shoulder", true); if shoulder then savedShoulderC0 = shoulder.C0; TweenService:Create(shoulder, TweenInfo.new(0.25), {C0 = savedShoulderC0 * CFrame.Angles(math.rad(90), 0, 0)}):Play() end end
+end
+local function removeBlasterWeapon()
+    if currentBlasterModel then currentBlasterModel:Destroy(); currentBlasterModel = nil end
+    local char = LocalPlayer.Character; if char and savedShoulderC0 then local torso = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"); if torso then local shoulder = torso:FindFirstChild("RightShoulder") or char:FindFirstChild("Right Shoulder", true); if shoulder then TweenService:Create(shoulder, TweenInfo.new(0.2), {C0 = savedShoulderC0}):Play() end end end; savedShoulderC0 = nil
+end
+local function shootLaser()
+    local char = LocalPlayer.Character; if not char or not currentBlasterModel then return end
+    local barrel = currentBlasterModel:FindFirstChildOfClass("Part") or currentBlasterModel
+    local startPos = barrel.Position; local mousePos = UserInputService:GetMouseLocation()
+    local unitRay = Workspace.CurrentCamera:ViewportPointToRay(mousePos.X, mousePos.Y)
+    local laser = Instance.new("Part", Workspace); laser.Size = Vector3.new(0.15, 0.15, 4); laser.Color = Color3.fromRGB(70, 255, 70); laser.Material = Enum.Material.Neon; laser.CanCollide = false; laser.Anchored = true; laser.CFrame = CFrame.new(startPos, startPos + unitRay.Direction * 500)
+    local weld = char:FindFirstChild("BlasterWeld", true)
+    if weld then local oldC0 = weld.C0; TweenService:Create(weld, TweenInfo.new(0.04), {C0 = oldC0 * CFrame.new(0, 0, 0.3)}):Play(); task.delay(0.04, function() TweenService:Create(weld, TweenInfo.new(0.08), {C0 = oldC0}):Play() end) end
+    task.spawn(function() local dist = 0 while dist < 400 and laser.Parent do laser.CFrame = laser.CFrame * CFrame.new(0, 0, -12); dist = dist + 12; RunService.Heartbeat:Wait() end; laser:Destroy() end)
+end
+local function toggleBlaster(active)
+    if active then createBlasterWeapon(); blasterInputConnection = UserInputService.InputBegan:Connect(function(input, proc) if not proc and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then shootLaser() end end)
+    else removeBlasterWeapon(); if blasterInputConnection then blasterInputConnection:Disconnect() end end
+end
+local function applyJohnDoeSkin(active)
+    local char = LocalPlayer.Character; if not char then return end
+    if active then
+        originalSkinData = { clothes = {}, colors = {}, face = nil }
+        for _, item in pairs(char:GetChildren()) do
+            if item:IsA("Clothing") or item:IsA("Accessory") or item:IsA("ShirtGraphic") then originalSkinData.clothes[item] = item.Parent; item.Parent = nil
+            elseif item:IsA("BodyColors") then originalSkinData.colors.BodyColorsInstance = item:Clone(); item.HeadColor3 = Color3.fromRGB(255, 204, 0); item.LeftArmColor3 = Color3.fromRGB(255, 204, 0); item.RightArmColor3 = Color3.fromRGB(255, 204, 0); item.TorsoColor3 = Color3.fromRGB(0, 0, 255); item.LeftLegColor3 = Color3.fromRGB(40, 127, 70); item.RightLegColor3 = Color3.fromRGB(40, 127, 70) end
+        end
+        local head = char:FindFirstChild("Head"); if head then local face = head:FindFirstChild("face"); if face then originalSkinData.face = face.Texture; face.Texture = "rbxasset://textures/face.png" end end
+    else
+        for item, parent in pairs(originalSkinData.clothes) do if item then item.Parent = parent end end
+        local cc = char:FindFirstChildOfClass("BodyColors"); if cc and originalSkinData.colors.BodyColorsInstance then cc:Destroy(); originalSkinData.colors.BodyColorsInstance.Parent = char end
+        local head = char:FindFirstChild("Head"); if head and originalSkinData.face then local face = head:FindFirstChild("face"); if face then face.Texture = originalSkinData.face end end
+    end
+end
+
+--- === ИНТЕРФЕЙС "funny menu V2.1" === ---
+local TargetGui = LocalPlayer:WaitForChild("PlayerGui")
+if TargetGui:FindFirstChild("CleanFly_Menu") then TargetGui.CleanFly_Menu:Destroy() end
+
+local ScreenGui = Instance.new("ScreenGui", TargetGui)
+ScreenGui.Name = "CleanFly_Menu"
+ScreenGui.ResetOnSpawn = false
+
+local MainFrame = Instance.new("Frame", ScreenGui)
+MainFrame.Size = UDim2.new(0, 270, 0, 380)
+MainFrame.Position = UDim2.new(0.5, -135, 0.5, -190)
+MainFrame.BackgroundColor3 = Color3.fromRGB(12, 25, 12)
+MainFrame.Active = true; MainFrame.Draggable = true; MainFrame.ClipsDescendants = true
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 9)
+Instance.new("UIStroke", MainFrame).Color = Color3.fromRGB(35, 75, 35)
+
+local Title = Instance.new("TextLabel", MainFrame)
+Title.Size = UDim2.new(1, 0, 0, 35)
+Title.BackgroundTransparency = 1; Title.Text = "funny menu V2.1 Perfect"; Title.TextColor3 = Color3.fromRGB(70, 220, 70); Title.Font = Enum.Font.SourceSansBold; Title.TextSize = 14
+
+local ScrollFrame = Instance.new("ScrollingFrame", MainFrame)
+ScrollFrame.Size = UDim2.new(1, -10, 1, -45)
+ScrollFrame.Position = UDim2.new(0, 5, 0, 35)
+ScrollFrame.BackgroundTransparency = 1
+ScrollFrame.CanvasSize = UDim2.new(0, 0, 0, 780)
+ScrollFrame.ScrollBarThickness = 4
+ScrollFrame.ScrollBarImageColor3 = Color3.fromRGB(45, 125, 45)
+
+local layoutY = 5
+local function addElementSize(h) layoutY = layoutY + h + 8 end
+
+local function createToggle(text, callback)
+    local btn = Instance.new("TextButton", ScrollFrame)
+    btn.Size = UDim2.new(1, -15, 0, 32)
+    btn.Position = UDim2.new(0, 5, 0, layoutY)
+    btn.BackgroundColor3 = Color3.fromRGB(25, 50, 25)
+    btn.Text = text .. ": ВЫКЛ"; btn.TextColor3 = Color3.fromRGB(255, 255, 255); btn.Font = Enum.Font.SourceSansBold; btn.TextSize = 12
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
+    
+    local state = false
+    local function setToggleState(newState)
+        state = newState
+        btn.Text = text .. (state and ": ВКЛ" or ": ВЫКЛ")
+        TweenService:Create(btn, TweenInfo.new(0.2), {BackgroundColor3 = state and Color3.fromRGB(45, 125, 45) or Color3.fromRGB(25, 50, 25)}):Play()
+        callback(state)
+    end
+    
+    btn.MouseButton1Click:Connect(function() setToggleState(not state) end)
+    toggleButtons[text] = setToggleState
+    addElementSize(32)
+end
+
+local function createSlider(text, min, max, default, callback)
+    local label = Instance.new("TextLabel", ScrollFrame)
+    label.Size = UDim2.new(1, -15, 0, 14)
+    label.Position = UDim2.new(0, 5, 0, layoutY)
+    label.BackgroundTransparency = 1; label.Text = text .. ": " .. default; label.TextColor3 = Color3.fromRGB(120, 240, 120); label.Font = Enum.Font.SourceSansBold; label.TextSize = 11; label.TextXAlignment = Enum.TextXAlignment.Left
+    
+    local container = Instance.new("Frame", ScrollFrame)
+    container.Size = UDim2.new(1, -15, 0, 10)
+    container.Position = UDim2.new(0, 5, 0, layoutY + 16)
+    container.BackgroundColor3 = Color3.fromRGB(18, 38, 18)
+    Instance.new("UICorner", container).CornerRadius = UDim.new(0, 3)
+    
+    local fill = Instance.new("Frame", container)
+    local startPct = (default - min) / (max - min)
+    fill.Size = UDim2.new(startPct, 0, 1, 0); fill.BackgroundColor3 = Color3.fromRGB(50, 150, 50)
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(0, 3)
+    
+    local sBtn = Instance.new("TextButton", container)
+    sBtn.Size = UDim2.new(0, 12, 0, 16); sBtn.Position = UDim2.new(startPct, -6, 0.5, -8); sBtn.BackgroundColor3 = Color3.fromRGB(80, 220, 80); sBtn.Text = ""
+    Instance.new("UICorner", sBtn).CornerRadius = UDim.new(0, 3)
+    
+    local drag = false
+    local function update(customVal)
+        local val
+        if customVal then
+            val = customVal
+            local pct = (val - min) / (max - min)
+            fill.Size = UDim2.new(pct, 0, 1, 0); sBtn.Position = UDim2.new(pct, -6, 0.5, -8)
+        else
+            local pct = math.clamp((UserInputService:GetMouseLocation().X - container.AbsolutePosition.X) / container.AbsoluteSize.X, 0, 1)
+            fill.Size = UDim2.new(pct, 0, 1, 0); sBtn.Position = UDim2.new(pct, -6, 0.5, -8)
+            val = min + (pct * (max - min))
+            val = math.round(val * 100) / 100
+        end
+        label.Text = text .. ": " .. val
+        callback(val)
+    end
+    
+    sBtn.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = true end end)
+    UserInputService.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = false end end)
+    UserInputService.InputChanged:Connect(function(i) if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then update() end end)
+    
+    sliderResetCallbacks[text] = function() update(default) end
+    addElementSize(28)
+end
+
+-- Кнопки и ползунки
+createToggle("Полёт", function(s) flyEnabled = s; if s then startCleanFly() else stopCleanFly() end end)
+createToggle("Ноклип Стены", function(s) noclipEnabled = s; toggleNoclip(s) end)
+createToggle("Торнадо объектов", function(s) tornadoEnabled = s; toggleTornado(s) end)
+createToggle("Визуальный Бластер", function(s) blasterEnabled = s; toggleBlaster(s) end)
+createToggle("Скин John Doe", function(s) johnDoeEnabled = s; applyJohnDoeSkin(s) end)
+createToggle("💥 МЕГА-ФЛИНГ АУРА", function(s) flingEnabled = s; toggleFling(s) end)
+createToggle("🌀 Spin Вертолет", function(s) spinEnabled = s; toggleSpin(s) end)
+
+createSlider("Скорость полёта", 25, 300, 70, function(v) flySpeed = v end)
+createSlider("Размер персонажа", 0.25, 3.00, 1.00, function(v) charScale = v; updateCharacterScale() end)
+createSlider("Скорость бега (мульт)", 0.10, 10.00, 1.00, function(v) customSpeedMult = v end)
+createSlider("Высота прыжка (мульт)", 0.50, 10.00, 1.00, function(v) customJumpMult = v end)
+createSlider("Гравитация карты", 0, 196.2, 196.2, function(v) Workspace.Gravity = v end)
+
+-- КНОПКА СБРОСА МЕНЮ 🔄
+local ResetBtn = Instance.new("TextButton", ScrollFrame)
+ResetBtn.Size = UDim2.new(1, -15, 0, 35)
+ResetBtn.Position = UDim2.new(0, 5, 0, layoutY)
+ResetBtn.BackgroundColor3 = Color3.fromRGB(100, 30, 30)
+ResetBtn.Text = "🔄 СБРОСИТЬ ВСЁ МЕНЮ"; ResetBtn.TextColor3 = Color3.fromRGB(255, 255, 255); ResetBtn.Font = Enum.Font.SourceSansBold; ResetBtn.TextSize = 13
+Instance.new("UICorner", ResetBtn).CornerRadius = UDim.new(0, 6)
+
+ResetBtn.MouseButton1Click:Connect(function()
+    -- Выключаем все тогглы
+    for _, setToggle in pairs(toggleButtons) do setToggle(false) end
+    -- Возвращаем все слайдеры на стандартные значения
+    for _, resetSlider in pairs(sliderResetCallbacks) do resetSlider() end
+    -- Дополнительно чистим физику
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if hrp then hrp.Velocity = Vector3.new(0,0,0); hrp.RotVelocity = Vector3.new(0,0,0) end
+end)
+addElementSize(35)
+
+-- Телепортация к игрокам
+local TPLabel = Instance.new("TextLabel", ScrollFrame)
+TPLabel.Size = UDim2.new(1, -15, 0, 15); TPLabel.Position = UDim2.new(0, 5, 0, layoutY); TPLabel.BackgroundTransparency = 1; TPLabel.Text = "ТЕЛЕПОРТ К ИГРОКАМ:"; TPLabel.TextColor3 = Color3.fromRGB(70, 220, 70); TPLabel.Font = Enum.Font.SourceSansBold; TPLabel.TextSize = 12; TPLabel.TextXAlignment = Enum.TextXAlignment.Left
+addElementSize(15)
+
+local PlayerListFrame = Instance.new("Frame", ScrollFrame)
+PlayerListFrame.Size = UDim2.new(1, -15, 0, 120); PlayerListFrame.Position = UDim2.new(0, 5, 0, layoutY); PlayerListFrame.BackgroundColor3 = Color3.fromRGB(16, 32, 16)
+Instance.new("UICorner", PlayerListFrame)
+
+local PlayerScroll = Instance.new("ScrollingFrame", PlayerListFrame)
+PlayerScroll.Size = UDim2.new(1, -4, 1, -4); PlayerScroll.Position = UDim2.new(0, 2, 0, 2); PlayerScroll.BackgroundTransparency = 1; PlayerScroll.ScrollBarThickness = 3
+
+local function updatePlayerList()
+    PlayerScroll:ClearAllChildren()
+    local listLayout = Instance.new("UIListLayout", PlayerScroll); listLayout.Padding = UDim.new(0, 4)
+    
+    for _, p in pairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            local pBtn = Instance.new("TextButton", PlayerScroll)
+            pBtn.Size = UDim2.new(1, -6, 0, 24); pBtn.BackgroundColor3 = Color3.fromRGB(28, 58, 28); pBtn.Text = p.DisplayName .. " (@" .. p.Name .. ")"; pBtn.TextColor3 = Color3.fromRGB(255,255,255); pBtn.Font = Enum.Font.SourceSans; pBtn.TextSize = 11
+            Instance.new("UICorner", pBtn).CornerRadius = UDim.new(0, 4)
+            
+            pBtn.MouseButton1Click:Connect(function()
+                local char = LocalPlayer.Character; local targetChar = p.Character
+                if char and targetChar and targetChar:FindFirstChild("HumanoidRootPart") and char:FindFirstChild("HumanoidRootPart") then
+                    char.HumanoidRootPart.CFrame = targetChar.HumanoidRootPart.CFrame * CFrame.new(0, 2, 0)
+                end
+            end)
+        end
+    end
+    PlayerScroll.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 5)
+end
+Players.PlayerAdded:Connect(updatePlayerList); Players.PlayerRemoving:Connect(updatePlayerList); updatePlayerList()
+addElementSize(120)
+
+-- Кнопка "МЕНЮ"
+local ToggleButton = Instance.new("TextButton", ScreenGui)
+ToggleButton.Name = "ToggleMenuBtn"; ToggleButton.Size = UDim2.new(0, 80, 0, 35); ToggleButton.Position = UDim2.new(0.5, -135, 0.5, -240); ToggleButton.BackgroundColor3 = Color3.fromRGB(12, 25, 12); ToggleButton.Text = "МЕНЮ"; ToggleButton.TextColor3 = Color3.fromRGB(70, 220, 70); ToggleButton.Font = Enum.Font.SourceSansBold; ToggleButton.TextSize = 14; ToggleButton.Active = true; ToggleButton.Draggable = true
+Instance.new("UICorner", ToggleButton); Instance.new("UIStroke", ToggleButton).Color = Color3.fromRGB(35, 75, 35)
+ToggleButton.MouseButton1Click:Connect(function() MainFrame.Visible = not MainFrame.Visible end)
